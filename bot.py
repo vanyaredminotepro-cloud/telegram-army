@@ -4,7 +4,7 @@
 ╔═══════════════════════════════════════════════════════════════╗
 ║     TELEGRAM ARMY MANAGER - МЕГА-МОЩНАЯ ВЕРСИЯ                ║
 ║     Бесконечный спам + Кросс-жалобы + Email (ИСПРАВЛЕНО)      ║
-║     + RAILWAY.SUPPORT (ВСЕ ФУНКЦИИ СОХРАНЕНЫ)                 ║
+║     + RAILWAY.SUPPORT + АВТО-АТАКА + WEB-HOOK                 ║
 ╚═══════════════════════════════════════════════════════════════╝
 """
 
@@ -88,12 +88,23 @@ BOT_TOKENS = [t.strip() for t in BOT_TOKENS if t.strip()]
 # Токен админ-бота для управления (опционально)
 ADMIN_BOT_TOKEN = os.getenv("ADMIN_BOT_TOKEN", "")
 
+# ====================== НОВЫЕ ПЕРЕМЕННЫЕ ДЛЯ RAILWAY ======================
+AUTO_ATTACK = os.getenv("AUTO_ATTACK", "false").lower() == "true"
+TARGET_LINK = os.getenv("TARGET_LINK", "")
+ATTACK_DELAY = float(os.getenv("ATTACK_DELAY", "0.5"))
+AUTO_LOAD_STICKERS = os.getenv("AUTO_LOAD_STICKERS", "true").lower() == "true"
+AUTO_EMAIL_COMPLAINTS = os.getenv("AUTO_EMAIL_COMPLAINTS", "true").lower() == "true"
+MAX_MESSAGES = int(os.getenv("MAX_MESSAGES", "0"))  # 0 = бесконечно
+REPORT_EVERY = int(os.getenv("REPORT_EVERY", "3"))  # Жалоба каждые N сообщений
+STICKER_CHANCE = float(os.getenv("STICKER_CHANCE", "0.5"))  # Шанс стикера (0.5 = 50%)
+
 # ====================== ПАПКИ С СЕССИЯМИ ======================
 USER_SESSIONS_DIR = "sessions"
 BOT_SESSIONS_DIR = "bot_sessions"
 STICKER_CACHE_FILE = "sticker_cache.json"
 EMAIL_ACCOUNTS_FILE = "email_accounts.json"
 STICKER_LINKS_FILE = "sticker_links.json"
+ATTACK_STATS_FILE = "attack_stats.json"
 
 # Создаем папки
 os.makedirs(USER_SESSIONS_DIR, exist_ok=True)
@@ -233,6 +244,59 @@ class StickerManager:
         if self.sticker_docs:
             return random.choice(self.sticker_docs)
         return None
+
+# ====================== МЕНЕДЖЕР СТАТИСТИКИ ======================
+class StatsManager:
+    def __init__(self, filename=ATTACK_STATS_FILE):
+        self.filename = filename
+        self.stats = {
+            "total_messages": 0,
+            "total_stickers": 0,
+            "total_reports": 0,
+            "total_emails": 0,
+            "attack_starts": 0,
+            "last_attack": None,
+            "sessions_used": 0,
+            "target": ""
+        }
+        self.load()
+    
+    def load(self):
+        if os.path.exists(self.filename):
+            try:
+                with open(self.filename, 'r', encoding='utf-8') as f:
+                    self.stats = json.load(f)
+            except:
+                pass
+    
+    def save(self):
+        with open(self.filename, 'w', encoding='utf-8') as f:
+            json.dump(self.stats, f, indent=2, ensure_ascii=False)
+    
+    def update(self, messages=0, stickers=0, reports=0, emails=0, sessions=0, target=""):
+        self.stats["total_messages"] += messages
+        self.stats["total_stickers"] += stickers
+        self.stats["total_reports"] += reports
+        self.stats["total_emails"] += emails
+        if sessions > 0:
+            self.stats["sessions_used"] = sessions
+        if target:
+            self.stats["target"] = target
+        self.stats["last_attack"] = datetime.now().isoformat()
+        self.save()
+    
+    def increment_starts(self):
+        self.stats["attack_starts"] += 1
+        self.save()
+    
+    def print_stats(self):
+        print(f"\n{Colors.CYAN}📊 ОБЩАЯ СТАТИСТИКА:{Colors.END}")
+        print(f"   Всего сообщений: {self.stats['total_messages']}")
+        print(f"   Всего стикеров: {self.stats['total_stickers']}")
+        print(f"   Всего жалоб: {self.stats['total_reports']}")
+        print(f"   Всего email: {self.stats['total_emails']}")
+        print(f"   Атак запущено: {self.stats['attack_starts']}")
+        print(f"   Последняя атака: {self.stats['last_attack']}")
 
 # ====================== EMAIL МЕНЕДЖЕР (ИСПРАВЛЕННЫЙ) ======================
 class EmailManager:
@@ -699,6 +763,7 @@ async def attack_session(session_path: str, chat_id: int, stats: dict, name: str
         
         message_count = 0
         flood_counter = 0
+        local_stats = {"messages": 0, "stickers": 0, "reports": 0}
         
         # БЕСКОНЕЧНЫЙ ЦИКЛ
         while attack_running:
@@ -710,12 +775,15 @@ async def attack_session(session_path: str, chat_id: int, stats: dict, name: str
                 
                 sent = None
                 
-                # 50% стикер, 50% текст
-                if random.random() > 0.5 and sticker_manager.sticker_docs:
+                # Используем STICKER_CHANCE из переменных окружения
+                sticker_chance = STICKER_CHANCE if IS_RAILWAY else 0.5
+                
+                if random.random() > sticker_chance and sticker_manager.sticker_docs:
                     # Стикер
                     sticker = sticker_manager.get_random_sticker()
                     sent = await client.send_file(chat, sticker)
                     stats['stickers'] += 1
+                    local_stats['stickers'] += 1
                     message_count += 1
                     
                     # Сохраняем ссылку на стикер
@@ -726,10 +794,12 @@ async def attack_session(session_path: str, chat_id: int, stats: dict, name: str
                     msg = random.choice(MESSAGES)
                     sent = await client.send_message(chat, msg)
                     stats['messages'] += 1
+                    local_stats['messages'] += 1
                     message_count += 1
                 
-                # Жалоба на КАЖДОЕ 3-е сообщение
-                if message_count % 3 == 0 and sent:
+                # Жалоба на каждое N-ое сообщение (из переменных)
+                report_every = REPORT_EVERY if IS_RAILWAY else 3
+                if message_count % report_every == 0 and sent:
                     try:
                         reason_obj, reason_name = random.choice(REPORT_REASONS)
                         
@@ -740,14 +810,16 @@ async def attack_session(session_path: str, chat_id: int, stats: dict, name: str
                             message=""
                         ))
                         stats['reports'] += 1
+                        local_stats['reports'] += 1
                         print(f"{Colors.YELLOW}🔫 {name}: ЖАЛОБА! ({reason_name}) [{stats['reports']}]{Colors.END}")
                         
                     except Exception as e:
                         print(f"{Colors.RED}❌ {name}: Ошибка жалобы: {e}{Colors.END}")
                         flood_counter += 1
                 
-                # Минимальная задержка для скорости
-                await asyncio.sleep(random.uniform(0.15, 0.4))
+                # Задержка из переменных
+                delay = ATTACK_DELAY if IS_RAILWAY else random.uniform(0.15, 0.4)
+                await asyncio.sleep(delay)
                 flood_counter = max(0, flood_counter - 1)
                 
             except FloodWaitError as e:
@@ -768,7 +840,7 @@ async def attack_session(session_path: str, chat_id: int, stats: dict, name: str
         print(f"❌ {name}: {e}")
 
 # ====================== ЗАПУСК АТАКИ ======================
-async def start_attack(sticker_manager, link_storage, email_manager):
+async def start_attack(sticker_manager, link_storage, email_manager, stats_manager=None, target_link=None):
     """Запуск бесконечной атаки"""
     global attack_running
     
@@ -785,34 +857,27 @@ async def start_attack(sticker_manager, link_storage, email_manager):
     # Проверяем наличие стикеров
     if not sticker_manager.sticker_docs:
         print(f"{Colors.YELLOW}⚠️ Стикеры не загружены! Будет только текст.{Colors.END}")
-        print(f"{Colors.CYAN}💡 Загрузи стикеры через меню (кнопка 5){Colors.END}")
-    
-    # Спрашиваем ссылку или ID
-    print(f"\n{Colors.CYAN}Варианты входа:{Colors.END}")
-    print(f"  1. Ввести ссылку на группу")
-    print(f"  2. Ввести ID чата (если уже в группе)")
-    
-    choice = input(f"{Colors.GREEN}Выбери (1/2): {Colors.END}").strip()
+        if IS_RAILWAY:
+            print(f"{Colors.CYAN}💡 Попытка автоматической загрузки...{Colors.END}")
+            try:
+                s_type, s_path, s_name, info = alive[0]
+                client = TelegramClient(str(s_path), API_ID, API_HASH)
+                await client.connect()
+                if await client.is_user_authorized():
+                    await sticker_manager.load_stickers_from_pack(client)
+                await client.disconnect()
+            except Exception as e:
+                print(f"{Colors.RED}❌ Ошибка загрузки: {e}{Colors.END}")
     
     chat_id = None
+    group_link = None
     
-    if choice == '2':
-        try:
-            chat_id = int(input(f"{Colors.GREEN}Введи ID чата: {Colors.END}").strip())
-            print(f"{Colors.GREEN}✅ Использую ID: {chat_id}{Colors.END}")
-        except:
-            print(f"{Colors.RED}❌ Неверный ID{Colors.END}")
-            return
-    else:
-        group_link = input(f"{Colors.GREEN}Введи ссылку на группу: {Colors.END}").strip()
-        if not group_link:
-            print(f"{Colors.RED}❌ Нужна ссылка!{Colors.END}")
-            return
-        
+    if target_link:
+        # Автоматический режим (для Railway)
+        group_link = target_link
         invite_hash = extract_invite_hash(group_link)
         
-        # Пытаемся вступить
-        print(f"\n{Colors.YELLOW}🔄 Попытка вступления в группу...{Colors.END}")
+        print(f"\n{Colors.YELLOW}🔄 Автоматическое вступление в группу...{Colors.END}")
         
         join_tasks = []
         for s_type, s_path, s_name, info in alive:
@@ -821,8 +886,6 @@ async def start_attack(sticker_manager, link_storage, email_manager):
         join_results = await asyncio.gather(*join_tasks)
         
         joined = []
-        failed = []
-        
         for i, (s_type, s_path, s_name, info) in enumerate(alive):
             success, result = join_results[i]
             if success:
@@ -830,11 +893,6 @@ async def start_attack(sticker_manager, link_storage, email_manager):
                     chat_id = result
                 joined.append((s_type, s_path, s_name, info))
                 print(f"{Colors.GREEN}✅ {s_name} - Вступил{Colors.END}")
-            else:
-                failed.append((s_type, s_path, s_name, info, result))
-                print(f"{Colors.RED}❌ {s_name} - {result}{Colors.END}")
-        
-        print(f"\n📊 Вступило: {len(joined)}, Не вступило: {len(failed)}")
         
         if not joined:
             print(f"\n{Colors.RED}❌ Нет аккаунтов в группе! Атака невозможна.{Colors.END}")
@@ -843,17 +901,79 @@ async def start_attack(sticker_manager, link_storage, email_manager):
         if not chat_id:
             print(f"{Colors.RED}❌ Не удалось получить ID группы{Colors.END}")
             return
+    else:
+        # Интерактивный режим (локальный)
+        print(f"\n{Colors.CYAN}Варианты входа:{Colors.END}")
+        print(f"  1. Ввести ссылку на группу")
+        print(f"  2. Ввести ID чата (если уже в группе)")
+        
+        choice = input(f"{Colors.GREEN}Выбери (1/2): {Colors.END}").strip()
+        
+        if choice == '2':
+            try:
+                chat_id = int(input(f"{Colors.GREEN}Введи ID чата: {Colors.END}").strip())
+                print(f"{Colors.GREEN}✅ Использую ID: {chat_id}{Colors.END}")
+            except:
+                print(f"{Colors.RED}❌ Неверный ID{Colors.END}")
+                return
+        else:
+            group_link = input(f"{Colors.GREEN}Введи ссылку на группу: {Colors.END}").strip()
+            if not group_link:
+                print(f"{Colors.RED}❌ Нужна ссылка!{Colors.END}")
+                return
+            
+            invite_hash = extract_invite_hash(group_link)
+            
+            # Пытаемся вступить
+            print(f"\n{Colors.YELLOW}🔄 Попытка вступления в группу...{Colors.END}")
+            
+            join_tasks = []
+            for s_type, s_path, s_name, info in alive:
+                join_tasks.append(try_join_group(s_path, invite_hash))
+            
+            join_results = await asyncio.gather(*join_tasks)
+            
+            joined = []
+            failed = []
+            
+            for i, (s_type, s_path, s_name, info) in enumerate(alive):
+                success, result = join_results[i]
+                if success:
+                    if isinstance(result, int):
+                        chat_id = result
+                    joined.append((s_type, s_path, s_name, info))
+                    print(f"{Colors.GREEN}✅ {s_name} - Вступил{Colors.END}")
+                else:
+                    failed.append((s_type, s_path, s_name, info, result))
+                    print(f"{Colors.RED}❌ {s_name} - {result}{Colors.END}")
+            
+            print(f"\n📊 Вступило: {len(joined)}, Не вступило: {len(failed)}")
+            
+            if not joined:
+                print(f"\n{Colors.RED}❌ Нет аккаунтов в группе! Атака невозможна.{Colors.END}")
+                return
+            
+            if not chat_id:
+                print(f"{Colors.RED}❌ Не удалось получить ID группы{Colors.END}")
+                return
     
     # Запускаем email жалобы в фоне (если есть ссылки)
-    if link_storage.links:
+    if AUTO_EMAIL_COMPLAINTS and link_storage.links:
         print(f"\n{Colors.CYAN}📧 Запуск EMAIL жалоб в фоне...{Colors.END}")
         links = link_storage.get_random_links(5)
         asyncio.create_task(email_manager.send_all(links))
+    elif link_storage.links:
+        print(f"{Colors.YELLOW}⚠️ Email жалобы отключены (AUTO_EMAIL_COMPLAINTS=false){Colors.END}")
     else:
         print(f"{Colors.YELLOW}⚠️ Нет сохраненных ссылок для email жалоб{Colors.END}")
     
     # ВКЛЮЧАЕМ ФЛАГ АТАКИ
     attack_running = True
+    
+    # Обновляем статистику
+    if stats_manager:
+        stats_manager.increment_starts()
+        stats_manager.update(sessions=len(alive), target=group_link or str(chat_id))
     
     # ЗАПУСК АТАКИ
     print(f"\n{Colors.RED}🔥 БЕСКОНЕЧНАЯ АТАКА НАЧАТА с {len(alive)} аккаунтами! Нажми Ctrl+C для остановки{Colors.END}")
@@ -885,6 +1005,14 @@ async def start_attack(sticker_manager, link_storage, email_manager):
                 print(f"{Colors.YELLOW}📊 Статистика: всего:{stats['messages']+stats['stickers']} "
                       f"(+{total_new}) | ск:{speed:.1f}/с | жалоб:{stats['reports']} (+{new_reports}){Colors.END}")
             
+            # Обновляем общую статистику каждую минуту
+            if stats_manager and (datetime.now().second % 60 < 5):
+                stats_manager.update(
+                    messages=stats['messages'] - last_messages,
+                    stickers=stats['stickers'] - last_stickers,
+                    reports=stats['reports'] - last_reports
+                )
+            
             last_reports = stats['reports']
             last_messages = stats['messages']
             last_stickers = stats['stickers']
@@ -892,7 +1020,16 @@ async def start_attack(sticker_manager, link_storage, email_manager):
     stats_task = asyncio.create_task(show_stats_periodically())
     
     try:
-        await asyncio.gather(*attack_tasks)
+        if MAX_MESSAGES > 0:
+            # Ограниченная атака
+            total_messages = 0
+            while attack_running and total_messages < MAX_MESSAGES:
+                await asyncio.sleep(1)
+                total_messages = stats['messages'] + stats['stickers']
+            attack_running = False
+        else:
+            # Бесконечная атака
+            await asyncio.gather(*attack_tasks)
     except KeyboardInterrupt:
         print(f"\n{Colors.YELLOW}🛑 Остановлено пользователем{Colors.END}")
         attack_running = False
@@ -907,6 +1044,14 @@ async def start_attack(sticker_manager, link_storage, email_manager):
     print(f"  • Стикеров: {stats['stickers']}")
     print(f"  {Colors.RED}• КРОСС-ЖАЛОБ: {stats['reports']}{Colors.END}")
     print("═" * 50)
+    
+    # Обновляем финальную статистику
+    if stats_manager:
+        stats_manager.update(
+            messages=stats['messages'],
+            stickers=stats['stickers'],
+            reports=stats['reports']
+        )
     
     # Показываем сколько ссылок собрано
     print(f"{Colors.CYAN}🔗 Всего собрано ссылок на стикеры: {len(link_storage.links)}{Colors.END}")
@@ -953,27 +1098,76 @@ async def email_menu(email_manager):
         elif choice == '6':
             break
 
-# ====================== ФУНКЦИИ ДЛЯ RAILWAY ======================
+# ====================== НОВЫЕ ФУНКЦИИ ДЛЯ RAILWAY ======================
+async def auto_attack_mode(sticker_manager, link_storage, email_manager, stats_manager):
+    """Автоматический режим атаки для Railway"""
+    if not AUTO_ATTACK or not TARGET_LINK:
+        print(f"{Colors.YELLOW}⚠️ Авто-атака не активирована (AUTO_ATTACK={AUTO_ATTACK}, TARGET_LINK={TARGET_LINK}){Colors.END}")
+        return False
+    
+    print(f"\n{Colors.RED}{Colors.BOLD}🔥 АВТОМАТИЧЕСКАЯ АТАКА НА RAILWAY АКТИВИРОВАНА 🔥{Colors.END}")
+    print(f"{Colors.CYAN}🎯 Цель: {TARGET_LINK}{Colors.END}")
+    print(f"{Colors.CYAN}⏱️ Задержка: {ATTACK_DELAY} сек{Colors.END}")
+    print(f"{Colors.CYAN}📊 Жалоба каждые {REPORT_EVERY} сообщений{Colors.END}")
+    print(f"{Colors.CYAN}🎲 Шанс стикера: {STICKER_CHANCE*100}%{Colors.END}")
+    
+    if MAX_MESSAGES > 0:
+        print(f"{Colors.CYAN}📊 Лимит сообщений: {MAX_MESSAGES}{Colors.END}")
+    else:
+        print(f"{Colors.CYAN}📊 Режим: бесконечный{Colors.END}")
+    
+    # Запускаем атаку
+    await start_attack(sticker_manager, link_storage, email_manager, stats_manager, TARGET_LINK)
+    return True
+
 async def railway_health_check():
     """Простой health check для Railway"""
     while True:
         await asyncio.sleep(60)
-        logger.info(f"🟢 Бот работает... Сессий: {len(os.listdir(USER_SESSIONS_DIR))}, Ботов: {len(os.listdir(BOT_SESSIONS_DIR))}")
+        session_count = len([f for f in os.listdir(USER_SESSIONS_DIR) if f.endswith('.session')])
+        bot_count = len([f for f in os.listdir(BOT_SESSIONS_DIR) if f.endswith('.session')])
+        logger.info(f"🟢 Бот работает... Сессий: {session_count}, Ботов: {bot_count}")
 
-async def railway_mode():
+async def railway_mode(sticker_manager, link_storage, email_manager, stats_manager):
     """Режим работы на Railway"""
     print(f"\n{Colors.CYAN}🚀 РЕЖИМ RAILWAY АКТИВИРОВАН{Colors.END}")
     print(f"{Colors.GREEN}✅ Бот запущен и готов к работе!{Colors.END}")
-    print(f"{Colors.CYAN}📁 Сессии: {len([f for f in os.listdir(USER_SESSIONS_DIR) if f.endswith('.session')])} файлов{Colors.END}")
-    print(f"{Colors.CYAN}🤖 Боты: {len([f for f in os.listdir(BOT_SESSIONS_DIR) if f.endswith('.session')])} файлов{Colors.END}")
+    
+    session_count = len([f for f in os.listdir(USER_SESSIONS_DIR) if f.endswith('.session')])
+    bot_count = len([f for f in os.listdir(BOT_SESSIONS_DIR) if f.endswith('.session')])
+    
+    print(f"{Colors.CYAN}📁 Сессии: {session_count} файлов{Colors.END}")
+    print(f"{Colors.CYAN}🤖 Боты: {bot_count} файлов{Colors.END}")
     
     # Автоматически добавляем ботов
     await auto_add_bots()
     
+    # Автоматически загружаем стикеры если нужно
+    if AUTO_LOAD_STICKERS and session_count > 0:
+        print(f"{Colors.CYAN}🎨 Автоматическая загрузка стикеров...{Colors.END}")
+        try:
+            # Используем первую живую сессию
+            for f in os.listdir(USER_SESSIONS_DIR):
+                if f.endswith('.session'):
+                    session_path = os.path.join(USER_SESSIONS_DIR, f)
+                    client = TelegramClient(str(session_path), API_ID, API_HASH)
+                    await client.connect()
+                    if await client.is_user_authorized():
+                        await sticker_manager.load_stickers_from_pack(client)
+                    await client.disconnect()
+                    break
+        except Exception as e:
+            print(f"{Colors.RED}❌ Ошибка загрузки стикеров: {e}{Colors.END}")
+    
     # Запускаем health check
     asyncio.create_task(railway_health_check())
     
-    # Бесконечный цикл
+    # Пытаемся запустить авто-атаку
+    if await auto_attack_mode(sticker_manager, link_storage, email_manager, stats_manager):
+        return  # Если атака запущена - выходим
+    
+    # Иначе просто ждем
+    print(f"{Colors.YELLOW}⚠️ Авто-атака не запущена. Бот в режиме ожидания...{Colors.END}")
     while True:
         await asyncio.sleep(10)
 
@@ -1023,7 +1217,8 @@ def print_menu():
 ║  {Colors.GREEN}[6]{Colors.END} 🔗 Показать сохраненные ссылки                 ║
 ║  {Colors.GREEN}[7]{Colors.END} 📧 Управление email аккаунтами                 ║
 ║  {Colors.GREEN}[8]{Colors.END} 🚀 ЗАПУСТИТЬ БЕСКОНЕЧНУЮ АТАКУ                 ║
-║  {Colors.GREEN}[9]{Colors.END} ❌ Выход                                       ║
+║  {Colors.GREEN}[9]{Colors.END} 📊 Показать общую статистику                   ║
+║  {Colors.GREEN}[10]{Colors.END} ❌ Выход                                      ║
 ║                                                        ║
 ╚════════════════════════════════════════════════════════╝{Colors.END}
 """
@@ -1035,10 +1230,11 @@ async def main():
     sticker_manager = StickerManager()
     link_storage = StickerLinkStorage()
     email_manager = EmailManager()
+    stats_manager = StatsManager()
     
     if IS_RAILWAY:
-        # На Railway просто запускаем режим
-        await railway_mode()
+        # На Railway запускаем специальный режим
+        await railway_mode(sticker_manager, link_storage, email_manager, stats_manager)
         return
     
     # Локальный режим - обычное меню
@@ -1047,7 +1243,7 @@ async def main():
         print_banner()
         print_menu()
         
-        choice = input(f"{Colors.GREEN}Выберите действие (1-9): {Colors.END}").strip()
+        choice = input(f"{Colors.GREEN}Выберите действие (1-10): {Colors.END}").strip()
         
         if choice == '1':
             await add_user_session()
@@ -1077,10 +1273,14 @@ async def main():
             await email_menu(email_manager)
             
         elif choice == '8':
-            await start_attack(sticker_manager, link_storage, email_manager)
+            await start_attack(sticker_manager, link_storage, email_manager, stats_manager)
             input(f"\n{Colors.YELLOW}Нажмите Enter для продолжения...{Colors.END}")
             
         elif choice == '9':
+            stats_manager.print_stats()
+            input(f"\n{Colors.YELLOW}Нажмите Enter для продолжения...{Colors.END}")
+            
+        elif choice == '10':
             print(f"\n{Colors.YELLOW}👋 До свидания, создатель!{Colors.END}")
             break
             
