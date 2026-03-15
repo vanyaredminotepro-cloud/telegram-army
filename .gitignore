@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.session
+*.session-journal
+.env
+.venv
+venv/
+env/
+.DS_Store
+*.log
+sessions/
+bot_sessions/
+!sessions/.gitkeep
+!bot_sessions/.gitkeep
